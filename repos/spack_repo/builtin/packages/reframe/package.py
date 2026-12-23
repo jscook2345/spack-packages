@@ -133,6 +133,12 @@ class Reframe(Package):
     variant("docs", default=False, description="Build ReFrame's man page documentation")
     variant("gelf", default=False, description="Add graylog handler support")
     variant("analytics", default=False, description="Add analytics support")
+    variant(
+        "analytics_legacy",
+        default=False,
+        when="@4.11:",
+        description="Add support for the deprecated polars-based result storage",
+    )
 
     depends_on("c", type="build")  # generated
     depends_on("cxx", type="build")  # generated
@@ -144,30 +150,38 @@ class Reframe(Package):
     # supported python versions
     depends_on("python@3.5:", when="@2.0:2", type="run")
     depends_on("python@3.6:", when="@3.0:", type="run")
+    depends_on("python@3.10:", when="@4.10:", type="run")
 
     # build dependencies
     depends_on("py-setuptools", when="@:4.9", type="build")
     depends_on("py-hatchling@1.29:", when="@4.10:", type="build")
 
-    # runtime dependencies
-    depends_on("py-archspec", when="@3.7.0:", type="run")
-    depends_on("py-argcomplete", when="@3.4.1:", type="run")
-    depends_on("py-clustershell", when="@4.8.1:", type="run")
-    depends_on("py-fasteners", when="@4.8.3:", type="run")
-    depends_on("py-filelock", when="@4.7.0:4.8.2", type="run")
-    depends_on("py-importlib-metadata", when="^python@:3.7", type="run")
-    depends_on("py-jinja2", when="@4.8.0:", type="run")
-    depends_on("py-jsonschema", type="run")
-    depends_on("py-lxml", when="@3.6.0:", type="run")
-    depends_on("py-polars", when="@4.10.0", type="run")
-    depends_on("py-pyyaml", when="@3.4.1:", type="run")
-    depends_on("py-requests", when="@3.4.1:", type="run")
-    depends_on("py-semver", when="@3.4.2:", type="run")
-    depends_on("py-tabulate", when="@4.7:", type="run")
+    # runtime dependencies; they are also needed at build time for the
+    # documentation, because Sphinx imports reframe
+    depends_on("py-archspec", when="@3.7.0:", type=("build", "run"))
+    depends_on("py-argcomplete", when="@3.4.1:", type=("build", "run"))
+    depends_on("py-clustershell", when="@4.8.1:", type=("build", "run"))
+    depends_on("py-fasteners", when="@4.8.3:", type=("build", "run"))
+    depends_on("py-filelock", when="@4.7.0:4.8.2", type=("build", "run"))
+    depends_on("py-importlib-metadata", when="^python@:3.7", type=("build", "run"))
+    depends_on("py-jinja2", when="@4.8.0:", type=("build", "run"))
+    depends_on("py-jsonschema", type=("build", "run"))
+    depends_on("py-lxml", when="@3.6.0:", type=("build", "run"))
+    depends_on("py-polars", when="@4.10.0", type=("build", "run"))
+    depends_on("py-pyyaml", when="@3.4.1:", type=("build", "run"))
+    depends_on("py-requests", when="@3.4.1:", type=("build", "run"))
+    depends_on("py-semver", when="@3.4.2:", type=("build", "run"))
+    depends_on("py-tabulate", when="@4.7:", type=("build", "run"))
 
     # extension dependencies
     depends_on("py-pygelf", when="+gelf", type="run")
-    depends_on("py-polars", when="@4.10.1: +analytics", type="run")
+    depends_on("py-polars", when="@4.10.1:4.10 +analytics", type="run")
+    depends_on("py-polars", when="+analytics_legacy", type="run")
+
+    # the new analytics backend of 4.11 asks for pyarrow ~= 25.0, which is
+    # not packaged yet
+    depends_on("py-duckdb@1.5:1", when="@4.11: +analytics", type="run")
+    depends_on("py-pyarrow", when="@4.11: +analytics", type="run")
 
     # documentation dependencies
     depends_on("py-sphinx", when="+docs", type="build")
@@ -202,9 +216,33 @@ class Reframe(Package):
                     with working_dir("man"):
                         mkdir("man1")
                         shutil.move("reframe.1", "man1")
+                        if spec.satisfies("@4.11:"):
+                            shutil.move("reframe-analyze.1", "man1")
                         mkdir("man8")
                         shutil.move("reframe.settings.8", "man8")
         install_tree(self.stage.source_path, self.prefix)
+
+        # Since 4.10, `reframe` is a script entry point and the source tree
+        # no longer ships `bin/reframe`
+        if spec.satisfies("@4.10:"):
+            mkdirp(prefix.bin)
+            script = join_path(prefix.bin, "reframe")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write(
+                    f"""#!{spec["python"].command.path}
+# PYTHON_ARGCOMPLETE_OK
+
+import sys
+
+sys.path.insert(0, {str(prefix)!r})
+
+from reframe.frontend.cli import main
+
+if __name__ == "__main__":
+    sys.exit(main())
+"""
+                )
+            set_executable(script)
 
     def setup_run_environment(self, env: EnvironmentModifications) -> None:
         env.prepend_path("PYTHONPATH", self.prefix)
